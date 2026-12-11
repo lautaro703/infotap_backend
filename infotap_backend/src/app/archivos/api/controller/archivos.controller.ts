@@ -112,7 +112,9 @@ export class ArchivosController {
                 archivoId:archivoGuardado.id,
                 columnasMapeadas,
             },{
-
+                // Un job por archivo: si por algún motivo se intenta encolar de nuevo
+                // el mismo archivo, BullMQ no crea un segundo job (evita análisis duplicados).
+                jobId: `archivo-${archivoGuardado.id}`,
                 attempts: 3,
                 backoff: {
                     type: 'exponential',

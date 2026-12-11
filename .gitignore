@@ -46,6 +46,7 @@ Thumbs.db
 
 /uploads/*
 !/uploads/.gitkeep
+infotap_backend/uploads/
 
 credentials/
 .env

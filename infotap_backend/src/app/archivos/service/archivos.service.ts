@@ -12,9 +12,9 @@ import { CiudadService } from '../../ciudad/service/ciudad.service';
 import { ParticipantesService } from '../../participantes/service/participantes.service';
 import { ProvinciaService } from '../../provincia/service/provincia.service';
 import { AnalisisService } from '../../analisis/service/analisis.service';
-import { GetAnalisisQuery } from '../../analisis/service/dtos/get.analisis.query';
-import { PutAnalisisCommand } from '../../analisis/service/dtos/put.analisis.command';
-import { DataSource } from 'typeorm';
+import { DataSource, EntityManager } from 'typeorm';
+import { AnalisisEntity } from '../../analisis/infrastructure/analisis.entity';
+import { ParticipanteEntity } from '../../participantes/infrastructure/participantes.entity';
 import { GoogleGenAI } from '@google/genai';
 
 @Injectable()
@@ -180,6 +180,8 @@ export class ArchivoService {
     entity.ruta = nuevoArchivo.ruta;
     entity.mimetype = nuevoArchivo.mimetype;
     entity.fecha_carga = new Date();
+    entity.estado = 'PENDIENTE';
+    entity.progreso = 0;
     entity.usuario = { id: data.usuario_ID } as any;
 
   
@@ -639,6 +641,10 @@ export class ArchivoService {
       }
     }
 
+    async obtenerEstado(archivoId: number) {
+      return this.archivoRepository.findById(archivoId);
+    }
+
     async actualizarEstado(archivoId: number,estado: string,progreso: number,error?: string) {
       return this.archivoRepository.update(archivoId, {
         estado,
@@ -647,6 +653,18 @@ export class ArchivoService {
       });
     }
 
+    /**
+     * Procesa el Excel de un archivo y guarda su análisis + participantes.
+     *
+     * Es idempotente: si el job se ejecuta más de una vez para el mismo archivo
+     * (reintento de BullMQ, job "stalled" que se retoma al reiniciar el back, etc.)
+     * nunca deja dos análisis para el mismo archivo.
+     *  - Fase 1 (fuera de transacción): parseo y resolución de catálogos
+     *    (provincia/ciudad/barrio/geolocalización), que son datos compartidos.
+     *  - Fase 2 (una sola transacción): borra cualquier resultado previo del archivo,
+     *    crea UN análisis y asocia los participantes. Si el proceso se cae a mitad,
+     *    Postgres hace rollback y no queda nada a medias.
+     */
     async procesarEInsertaAnalisis(usuario_ID: number,fileBuffer: Buffer,id: number,columnasMapeadas: Array<{ id: number; nombre: string; valor: string }>,onProgress?: (progreso: number) => Promise<void>,
     ) {
       const registroAnalizado = await this.leerYParsearExcel(fileBuffer, columnasMapeadas);
@@ -654,216 +672,226 @@ export class ArchivoService {
       if (!registroAnalizado || registroAnalizado.length === 0) {
         throw new BadRequestException('El archivo excel no contiene datos válidos para procesar');
       }
-      console.log('--- REGISTROS PARSEADOS DEL EXCEL ---', registroAnalizado.length);
-      let nuevoAnalisis = await this.analisisService.findByArchivoId(id);
 
-      if (!nuevoAnalisis) {
-        nuevoAnalisis = await this.analisisService.create(
-          {
-            archivo: { id } as any,
-            archivo_ID: id,
-            fecha_analisis: new Date(),
-            cantidad_participante: registroAnalizado.length,
-          } as any,
-          usuario_ID,
-        );
+      const archivoPropietario = await this.archivoRepository.findByIdAndUsuarioId(id, usuario_ID);
+      if (!archivoPropietario) {
+        throw new NotFoundException('Archivo no disponible');
       }
 
-      console.log('--- ANÁLISIS REUTILIZADO/CREADO ---', nuevoAnalisis.id);
+      console.log('--- REGISTROS PARSEADOS DEL EXCEL ---', registroAnalizado.length);
 
-      try {
-        const mapaGeneros: Record<string, string> = {
-          F: 'Femenino',
-          M: 'Masculino',
-          X: 'X',
-        };
+      // ---------- FASE 1: normalización y catálogos ----------
+      const mapaGeneros: Record<string, string> = {
+        F: 'Femenino',
+        M: 'Masculino',
+        X: 'X',
+      };
 
-        const todosLosGeneros = await this.generoService.findAll();
-        const generoMap = new Map<string, any>();
+      const todosLosGeneros = await this.generoService.findAll();
+      const generoMap = new Map<string, any>();
 
-        for (const g of todosLosGeneros) {
-          if (g.tipo) generoMap.set(g.tipo.toUpperCase(), g);
+      for (const g of todosLosGeneros) {
+        if (g.tipo) generoMap.set(g.tipo.toUpperCase(), g);
+      }
+
+      const provinciaCache = new Map<string, any>();
+      const ciudadCache = new Map<string, any>();
+      const barrioCache = new Map<string, any>();
+      const participantesParaGuardar: any[] = [];
+
+      const edadesValidas = registroAnalizado
+        .map((reg) => this.parsearEdad(reg.edad))
+        .filter((edad): edad is number => edad !== null && edad > 0 && edad <= 120);
+
+      const medianaEdad = this.calcularMediana(edadesValidas);
+
+      let filasProcesadas = 0;
+      const totalFilas = registroAnalizado.length;
+
+      for (const reg of registroAnalizado) {
+        const valorSexo = reg.sexo || reg.genero || reg.sexo_genero || 'X';
+        const tipoSexo = String(valorSexo).toUpperCase().trim();
+        const generoNormalizado = mapaGeneros[tipoSexo] || mapaGeneros['X'] || tipoSexo;
+        const genero = generoMap.get(generoNormalizado.toUpperCase()) || null;
+
+        const dniFinal = this.parsearDni(reg.dni ?? reg.documento ?? reg.nro_documento);
+        if (!dniFinal) {
+          // Se valida ANTES de escribir nada en la base.
+          throw new BadRequestException(
+            `Se encontró un participante sin DNI válido (fila con datos: ${JSON.stringify(reg)})`,
+          );
         }
 
-        const barrioCache = new Map<string, any>();
-        const participantesParaGuardar: any[] = [];
+        const edadLeida = this.parsearEdad(reg.edad);
+        const edadFinal = edadLeida !== null && edadLeida > 0 && edadLeida <= 120 ? edadLeida : medianaEdad;
 
-        const edadesValidas = registroAnalizado
-          .map((reg) => this.parsearEdad(reg.edad))
-          .filter((edad): edad is number => edad !== null && edad > 0 && edad <= 120);
+        let barrioFinal = null;
+        let ciudadFinal = null;
+        let provinciaFinal = null;
+        const nombreBarrio = this.normalizarTexto(reg.barrio || reg.barrio_nombre);
+        const nombreCiudad = this.normalizarTexto(reg.ciudad || reg.localidad);
+        const nombreProvincia = this.normalizarTexto(reg.provincia);
 
-        const medianaEdad = this.calcularMediana(edadesValidas);
-
-        let filasProcesadas = 0;
-        const totalFilas = registroAnalizado.length;
-
-        console.log('PASO 2: COMIENZO A PROCESAR PARTICIPANTES');
-
-        for (const reg of registroAnalizado) {
-          try {
-            const valorSexo = reg.sexo || reg.genero || reg.sexo_genero || 'X';
-            const tipoSexo = String(valorSexo).toUpperCase().trim();
-            const generoNormalizado = mapaGeneros[tipoSexo] || mapaGeneros['X'] || tipoSexo;
-            const genero = generoMap.get(generoNormalizado.toUpperCase()) || null;
-
-            const nombre = this.normalizarTexto(reg.nombre || reg.nombres);
-            const apellido = this.normalizarTexto(reg.apellido || reg.apellidos);
-            const correo = this.normalizarCorreo(reg.correo || reg.email || reg.mail);
-
-            const edadLeida = this.parsearEdad(reg.edad);
-            const edadFinal = edadLeida !== null && edadLeida > 0 && edadLeida <= 120? edadLeida: medianaEdad;
-            const dniFinal = this.parsearDni(reg.dni ?? reg.documento ?? reg.nro_documento);
-            let barrioFinal = null;
-            let ciudadFinal = null;
-            let provinciaFinal = null;
-            const nombreBarrio = this.normalizarTexto(reg.barrio || reg.barrio_nombre);
-            const nombreCiudad = this.normalizarTexto(reg.ciudad || reg.localidad);
-            const nombreProvincia = this.normalizarTexto(reg.provincia);
-            if (nombreProvincia !== 'SIN ESPECIFICAR') {
-              provinciaFinal = await this.provinciaService.obtenerPorNombre(nombreProvincia);
-            }
-
-            if (nombreCiudad !== 'SIN ESPECIFICAR') {
-              ciudadFinal = await this.ciudadService.obtenerOCrear(nombreCiudad,provinciaFinal?.id ?? null);
-            }
-
-            if (nombreBarrio !== 'SIN ESPECIFICAR') {
-              const cacheKey = [provinciaFinal?.id ?? 'SIN_PROVINCIA',ciudadFinal?.id ?? 'SIN_CIUDAD',nombreBarrio].join('-');
-              if (barrioCache.has(cacheKey)) {
-                barrioFinal = barrioCache.get(cacheKey);
-              } else {
-                barrioFinal = await this.barrioService.obtenerOCrear(nombreBarrio,ciudadFinal?.id ?? null);
-                barrioCache.set(cacheKey, barrioFinal);
-              }
-            }
-
-            participantesParaGuardar.push({
-              analisis: { id: nuevoAnalisis.id } as any,
-              genero: genero ? ({ id: genero.id } as any) : null,
-              barrio: barrioFinal ? ({ id: barrioFinal.id } as any) : null,
-              ciudad: ciudadFinal ? ({ id: ciudadFinal.id } as any) : null,
-              provincia: provinciaFinal ? ({ id: provinciaFinal.id } as any) : null,
-              nombre,
-              apellido,
-              dni: dniFinal,
-              correo,
-              edad: edadFinal,
-              telefono: this.normalizarTelefono(reg.telefono ?? reg.celular ?? reg.movil),
-              fecha_creacion: new Date(),
-            });
-
-            filasProcesadas++;
-
-            if (onProgress) {
-              const progreso = 15 + Math.floor((filasProcesadas / totalFilas) * 35);
-
-              if (filasProcesadas % Math.max(1, Math.floor(totalFilas / 20)) === 0 ||
-                  filasProcesadas === totalFilas) {
-                await onProgress(Math.min(progreso, 50));
-              }
-            }
-          } catch (error) {
-            console.error('Error procesando análisis:', nuevoAnalisis.id, error);
-            throw error;
+        if (nombreProvincia !== 'SIN ESPECIFICAR') {
+          if (!provinciaCache.has(nombreProvincia)) {
+            provinciaCache.set(nombreProvincia, await this.provinciaService.obtenerPorNombre(nombreProvincia));
           }
+          provinciaFinal = provinciaCache.get(nombreProvincia);
         }
 
-        if (onProgress) await onProgress(50);
-
-        const participantesCreados = [];
-
-        let participantesProcesados = 0;
-        const totalParticipantes = participantesParaGuardar.length;
-
-        for (const participanteData of participantesParaGuardar) {
-          const dni = participanteData.dni;
-
-          if (!dni) {
-            throw new BadRequestException('Se encontró un participante sin DNI valido');
+        if (nombreCiudad !== 'SIN ESPECIFICAR') {
+          const ciudadKey = `${provinciaFinal?.id ?? 'SIN_PROVINCIA'}-${nombreCiudad}`;
+          if (!ciudadCache.has(ciudadKey)) {
+            ciudadCache.set(ciudadKey, await this.ciudadService.obtenerOCrear(nombreCiudad, provinciaFinal?.id ?? null));
           }
+          ciudadFinal = ciudadCache.get(ciudadKey);
+        }
 
-          const existente = await this.partcipanteService.findByDniAndUsuarioId(dni,usuario_ID);
+        if (nombreBarrio !== 'SIN ESPECIFICAR') {
+          const cacheKey = [provinciaFinal?.id ?? 'SIN_PROVINCIA', ciudadFinal?.id ?? 'SIN_CIUDAD', nombreBarrio].join('-');
+          if (!barrioCache.has(cacheKey)) {
+            barrioCache.set(cacheKey, await this.barrioService.obtenerOCrear(nombreBarrio, ciudadFinal?.id ?? null));
+          }
+          barrioFinal = barrioCache.get(cacheKey);
+        }
+
+        participantesParaGuardar.push({
+          genero: genero ? ({ id: genero.id } as any) : null,
+          barrio: barrioFinal ? ({ id: barrioFinal.id } as any) : null,
+          ciudad: ciudadFinal ? ({ id: ciudadFinal.id } as any) : null,
+          provincia: provinciaFinal ? ({ id: provinciaFinal.id } as any) : null,
+          nombre: this.normalizarTexto(reg.nombre || reg.nombres),
+          apellido: this.normalizarTexto(reg.apellido || reg.apellidos),
+          dni: dniFinal,
+          correo: this.normalizarCorreo(reg.correo || reg.email || reg.mail),
+          edad: edadFinal,
+          telefono: this.normalizarTelefono(reg.telefono ?? reg.celular ?? reg.movil),
+          fecha_creacion: new Date(),
+        });
+
+        filasProcesadas++;
+
+        if (onProgress) {
+          const progreso = 15 + Math.floor((filasProcesadas / totalFilas) * 35);
+          if (filasProcesadas % Math.max(1, Math.floor(totalFilas / 20)) === 0 ||
+              filasProcesadas === totalFilas) {
+            await onProgress(Math.min(progreso, 50));
+          }
+        }
+      }
+
+      if (onProgress) await onProgress(50);
+
+      // ---------- FASE 2: escritura atómica ----------
+      const resultado = await this.dataSource.transaction(async (manager) => {
+        // Lock por archivo (se libera solo al terminar la transacción): si dos ejecuciones
+        // del mismo archivo corren a la vez, la segunda espera a la primera en vez de crear
+        // otro análisis. Es un advisory lock para no bloquear los UPDATE de progreso del archivo.
+        await manager.query(`SELECT pg_advisory_xact_lock($1)`, [id]);
+
+        // Limpia resultados de ejecuciones anteriores de este mismo archivo.
+        await this.eliminarResultadosPrevios(manager, id);
+
+        const analisis = await manager.save(
+          manager.create(AnalisisEntity, {
+            archivo: { id } as any,
+            fecha_analisis: new Date(),
+            cantidad_participante: 0,
+          }),
+        );
+
+        console.log('--- ANÁLISIS CREADO ---', analisis.id, 'archivo', id);
+
+        const participanteRepo = manager.getRepository(ParticipanteEntity);
+        const idsAsociados = new Set<number>();
+        let procesados = 0;
+        const total = participantesParaGuardar.length;
+
+        for (const data of participantesParaGuardar) {
+          const existente = await participanteRepo
+            .createQueryBuilder('participante')
+            .innerJoin('participante.analisis', 'analisis')
+            .innerJoin('analisis.archivo', 'archivo')
+            .innerJoin('archivo.usuario', 'usuario')
+            .where('participante.dni = :dni', { dni: data.dni })
+            .andWhere('usuario.id = :usuarioId', { usuarioId: usuario_ID })
+            .getOne();
+
+          let participanteId: number;
 
           if (existente) {
-            const analisisActuales = existente.analisis ?? [];
-            const yaAsociado = analisisActuales.some((analisis) => analisis.id === nuevoAnalisis.id);
+            const cambios: Partial<ParticipanteEntity> = {
+              nombre: data.nombre,
+              apellido: data.apellido,
+              edad: data.edad,
+            };
+            if (data.correo !== 'SIN CORREO') cambios.correo = data.correo;
+            if (data.telefono !== 'SIN ESPECIFICAR') cambios.telefono = data.telefono;
+            if (data.barrio) cambios.barrio = data.barrio;
+            if (data.ciudad) cambios.ciudad = data.ciudad;
+            if (data.provincia) cambios.provincia = data.provincia;
+            if (data.genero) cambios.genero = data.genero;
 
-            const analisisActualizados = yaAsociado? analisisActuales: [...analisisActuales, nuevoAnalisis];
-            const actualizado = await this.partcipanteService.updateForUsuario(
-              {
-                id: existente.id,
-                analisis: analisisActualizados,
-                nombre: participanteData.nombre,
-                apellido: participanteData.apellido,
-                correo: participanteData.correo,
-                telefono: participanteData.telefono,
-                dni: participanteData.dni,
-                edad: participanteData.edad,
-                barrio: participanteData.barrio,
-                ciudad: participanteData.ciudad,
-                provincia: participanteData.provincia,
-                genero: participanteData.genero,
-              },
-              usuario_ID,
-            );
-
-            participantesCreados.push(actualizado);
+            await participanteRepo.update(existente.id, cambios);
+            participanteId = existente.id;
           } else {
-            const participanteNuevo = await this.partcipanteService.createForUsuario(
-              { ...participanteData, analisis: [nuevoAnalisis] },
-              usuario_ID,
-            );
-
-            participantesCreados.push(participanteNuevo);
+            const nuevo = await participanteRepo.save(participanteRepo.create(data as ParticipanteEntity));
+            participanteId = nuevo.id;
           }
 
-          participantesProcesados++;
+          // Un mismo DNI repetido dentro del Excel se asocia una sola vez.
+          if (!idsAsociados.has(participanteId)) {
+            await manager.query(
+              `INSERT INTO participante_analisis ("participante_ID", "analisis_ID") VALUES ($1, $2)`,
+              [participanteId, analisis.id],
+            );
+            idsAsociados.add(participanteId);
+          }
 
-          if (onProgress) {
-            const progreso =
-              50 + Math.floor((participantesProcesados / totalParticipantes) * 45);
-
-            if (
-              participantesProcesados % Math.max(1, Math.floor(totalParticipantes / 20)) === 0 ||
-              participantesProcesados === totalParticipantes
-            ) {
-              await onProgress(Math.min(progreso, 95));
-            }
+          procesados++;
+          if (onProgress && (procesados % Math.max(1, Math.floor(total / 20)) === 0 || procesados === total)) {
+            await onProgress(Math.min(50 + Math.floor((procesados / total) * 45), 95));
           }
         }
 
-        await this.analisisService.update(
-          { id: nuevoAnalisis.id } as GetAnalisisQuery,
-          { cantidad_participante: participantesCreados.length } as PutAnalisisCommand,
-        );
+        await manager.update(AnalisisEntity, analisis.id, {
+          cantidad_participante: idsAsociados.size,
+        });
 
         return {
           mensaje: 'Análisis y participantes guardados exitosamente',
-          analisisId: nuevoAnalisis.id,
-          totalProcesados: participantesCreados.length,
+          analisisId: analisis.id,
+          totalProcesados: idsAsociados.size,
         };
-      }catch (error) {
-        console.error('Error procesando análisis:', nuevoAnalisis.id, error);
+      });
 
-        try {
-          await this.dataSource.query(
-            `DELETE FROM participante_analisis WHERE "analisis_ID" = $1`,
-            [nuevoAnalisis.id],
-          );
+      return resultado;
+    }
 
-          await this.dataSource.query(
-            `DELETE FROM analisis WHERE id = $1`,
-            [nuevoAnalisis.id],
-          );
-        } catch (errorLimpieza) {
-          console.error(
-            'Error eliminando análisis fallido:',
-            nuevoAnalisis.id,
-            errorLimpieza,
-          );
-        }
+    /**
+     * Borra los análisis de un archivo, sus asociaciones y los participantes que
+     * queden sin ningún análisis. Se usa para que reprocesar un archivo no duplique datos.
+     */
+    private async eliminarResultadosPrevios(manager: EntityManager, archivoId: number) {
+      const participantes: { id: number }[] = await manager.query(
+        `SELECT DISTINCT pa."participante_ID" AS id FROM participante_analisis pa
+         INNER JOIN analisis a ON a.id = pa."analisis_ID" WHERE a."archivo_ID" = $1`,
+        [archivoId],
+      );
 
-        throw error;
+      await manager.query(
+        `DELETE FROM participante_analisis WHERE "analisis_ID" IN (SELECT id FROM analisis WHERE "archivo_ID" = $1)`,
+        [archivoId],
+      );
+      await manager.query(`DELETE FROM analisis WHERE "archivo_ID" = $1`, [archivoId]);
+
+      const ids = participantes.map((p) => Number(p.id));
+      if (ids.length > 0) {
+        await manager.query(
+          `DELETE FROM participante p WHERE p.id = ANY($1::int[])
+           AND NOT EXISTS (SELECT 1 FROM participante_analisis pa WHERE pa."participante_ID" = p.id)`,
+          [ids],
+        );
       }
     }
 }

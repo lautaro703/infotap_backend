@@ -10,11 +10,35 @@ import { CiudadModule } from '../ciudad/ciudad.module';
 import { AnalisisModule } from '../analisis/analisis.module';
 import { ParticipantesModule } from '../participantes/participantes.module';
 import { ProvinciaModule } from '../provincia/provincia.module';
+import { FirebaseModule } from '../firebase/firebase.module';
+import { FirebaseAuthGuard } from '../usuarios/firebase-auth.guard';
+import { PostgresUsuarioRepository } from '../usuarios/infrastructure/postgres.usuarios.repository';
+import { UsuarioEntity } from '../usuarios/infrastructure/usuarios.entity';
+import { BullModule } from '@nestjs/bullmq';
+import { ProcesamientoArchivosProcessor } from './workers/procesamiento-archivos.processor';
 
 @Module({
   controllers: [ArchivosController],
-  providers: [ArchivoService,PostgresArchivoRepository],
-  imports: [TypeOrmModule.forFeature([ArchivoEntity]),GeneroModule,BarriosModule,CiudadModule,AnalisisModule,ParticipantesModule,ProvinciaModule],
-  exports:[],
+  providers: [
+    ArchivoService,
+    PostgresArchivoRepository,
+    FirebaseAuthGuard,
+    PostgresUsuarioRepository,
+    ProcesamientoArchivosProcessor,
+  ],
+
+  imports: [
+    BullModule.registerQueue({name:'procesamiento-archivos'}),
+    TypeOrmModule.forFeature([ArchivoEntity, UsuarioEntity]),
+    FirebaseModule,
+    GeneroModule,
+    BarriosModule,
+    CiudadModule,
+    AnalisisModule,
+    ParticipantesModule,
+    ProvinciaModule,
+  ],
+
+  exports: [ArchivoService],
 })
 export class ArchivoModule {}

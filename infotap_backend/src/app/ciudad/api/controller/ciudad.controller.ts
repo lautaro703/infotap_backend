@@ -1,12 +1,14 @@
-import { Body, Controller, Delete, Get, Param, Post, Put } from '@nestjs/common';
+import { Body, Controller, Delete, Get, Param, Post, Put, UseGuards } from '@nestjs/common';
 import { CiudadService } from '../../service/ciudad.service';
 import { CiudadDto } from '../dto/ciudad.dto';
 import { GetCiudadQuery } from '../../service/dtos/get.ciudad.query';
 import { PostCiudadCommand } from '../../service/dtos/post.ciudad.command';
 import { PutCiudadCommand } from '../../service/dtos/put.ciudad.command';
 import { DeleteCiudadCommand } from '../../service/dtos/delete.ciudad.command';
+import { FirebaseAuthGuard } from '../../../usuarios/firebase-auth.guard';
 
 @Controller('ciudad')
+@UseGuards(FirebaseAuthGuard)
 export class CiudadController {
     constructor(private readonly ciudadService: CiudadService){}
 

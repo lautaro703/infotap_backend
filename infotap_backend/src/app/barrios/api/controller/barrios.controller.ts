@@ -1,10 +1,12 @@
-import { Body, Controller, Delete, Get, Param, Post, Put } from '@nestjs/common';
+import { Body, Controller, Delete, Get, Param, Post, Put, UseGuards } from '@nestjs/common';
 import { BarriosService } from '../../service/barrios.service';
 import { DeleteBarrioCommand } from '../../service/dtos/delete.barrios.command';
 import { PutBarrioCommand } from '../../service/dtos/put.barrio.command';
 import { GetBarrioQuery } from '../../service/dtos/get.barrios.query';
+import { FirebaseAuthGuard } from '../../../usuarios/firebase-auth.guard';
 
 @Controller('barrios')
+@UseGuards(FirebaseAuthGuard)
 export class BarriosController {
     
     constructor(private readonly barrioService:BarriosService){}

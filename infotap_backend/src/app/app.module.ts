@@ -13,9 +13,14 @@ import { TypeOrmModule } from '@nestjs/typeorm';
 import { ConfigModule, ConfigService } from '@nestjs/config';
 import { GeolocalizacionService } from './geolocalizacion/service/geolocalizacion.service';
 import { FirebaseModule } from './firebase/firebase.module';
-
+import { BullModule } from '@nestjs/bullmq';
 @Module({
   imports: [
+    BullModule.forRoot({
+      connection: {
+        host: process.env.REDIS_HOST || '127.0.0.1',
+        port: Number(process.env.REDIS_PORT || 6379)}}
+      ),
     AnalisisModule,
     ArchivoModule,
     BarriosModule,
@@ -24,7 +29,6 @@ import { FirebaseModule } from './firebase/firebase.module';
     CiudadModule,
     GeneroModule,
     ProvinciaModule,
-    
     TypeOrmModule.forRootAsync({
       imports: [ConfigModule],
       inject: [ConfigService],
@@ -36,7 +40,7 @@ import { FirebaseModule } from './firebase/firebase.module';
         password: String(configService.get<string>('DB_PASSWORD', '')),
         database: configService.get<string>('DB_DATABASE', 'infotap_db'),
         autoLoadEntities: true,
-        synchronize: true,
+        synchronize: false,
         extra: {
           max: 15,
           idleTimeoutMillis: 30000,

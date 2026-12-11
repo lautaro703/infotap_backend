@@ -10,6 +10,14 @@ export class PostgresArchivoRepository implements ArchivoRepository{
         @InjectRepository(ArchivoEntity) private readonly repository:Repository<ArchivoEntity>
     ){}
 
+    async findAllByUsuarioId(usuarioId: number): Promise<ArchivoEntity[]> {
+        return await this.repository.find({where: {usuario: { id: usuarioId }}});
+    }
+
+    async findByIdAndUsuarioId(id: number, usuarioId: number ): Promise<ArchivoEntity | null> {
+        return await this.repository.findOne({where: {id,usuario: { id: usuarioId }}});
+    }
+
     async findAll(): Promise<ArchivoEntity[]> {
         return await this.repository.find();
     }
@@ -25,6 +33,10 @@ export class PostgresArchivoRepository implements ArchivoRepository{
     
     async delete(id: number): Promise<void>{
         await this.repository.delete(id);
+    }
+
+    async update(id: number,datos: Partial<ArchivoEntity>): Promise<void> {
+        await this.repository.update(id, datos);
     }
 
 }

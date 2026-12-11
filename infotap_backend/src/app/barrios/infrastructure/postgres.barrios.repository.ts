@@ -36,18 +36,8 @@ export class PostgreBarrioRepository implements BarrioRepository{
         const nombreLimpio = nombre.trim()
 
         let barrio = await this.repository.findOne({
-            where: {
-                nombre: Raw(
-                (alias) => `LOWER(${alias}) = LOWER(:nombre)`,
-                { nombre: nombreLimpio },
-                ),
-                ciudad: ciudad_ID ? { id: ciudad_ID } : IsNull(),
-            },
-            relations: {
-                ciudad: {
-                provincia: true,
-                },
-            },
+            where: {nombre: Raw((alias) => `unaccent(LOWER(${alias})) = unaccent(LOWER(:nombre))`,{ nombre: nombreLimpio }),ciudad: ciudad_ID ? { id: ciudad_ID } : IsNull()},
+            relations: {ciudad: {provincia: true}},
         });
 
         if(!barrio){

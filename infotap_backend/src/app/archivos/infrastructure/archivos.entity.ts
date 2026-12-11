@@ -21,6 +21,15 @@ export class ArchivoEntity{
     @Column({ nullable: true })
     mimetype: string;
 
+    @Column({type: 'varchar',default: 'COMPLETADO',})
+    estado: string;
+
+    @Column({type: 'int',default: 100})
+    progreso: number;
+
+    @Column({type: 'text',nullable: true,})
+    error: string | null;
+
     @ManyToOne(()=> UsuarioEntity,(usuario)=> usuario.archivo)
     @JoinColumn({name: 'usuario_ID'})
     usuario:UsuarioEntity;

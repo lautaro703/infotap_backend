@@ -1,4 +1,4 @@
-import { Body, Headers ,Controller, Delete, Get, Param, Post, Put, UnauthorizedException } from '@nestjs/common';
+import { Body, Headers ,Controller, Delete, Get, Param, Post, Put, UnauthorizedException, UseGuards, ParseIntPipe, Req, ForbiddenException } from '@nestjs/common';
 import { UsuariosService } from '../../service/usuarios.service';
 import { UsuarioDto } from '../dto/usuarios.dto';
 import { GetUsuarioQuery } from '../../service/dtos/get.usuarios.query';
@@ -6,18 +6,22 @@ import { PostUsuarioCommand } from '../../service/dtos/post.usuarios.command';
 import { PutUsuarioCommand } from '../../service/dtos/put.usuarios.command';
 import { DeleteUsuarioCommand } from '../../service/dtos/delete.usuarios.command';
 import { FirebaseService } from '../../../firebase/firebase.service';
+import { FirebaseAuthGuard } from '../../firebase-auth.guard';
+import { request } from 'http';
+import { UsuarioEntity } from '../../infrastructure/usuarios.entity';
 
 @Controller('usuarios')
 export class UsuariosController {
-    constructor(private readonly usuarioService: UsuariosService,private readonly firebaseService: FirebaseService){}
-
-    @Get()
-    findAll(){
-        return this.usuarioService.findAll();
-    }
-
+    constructor(
+        private readonly usuarioService: UsuariosService,
+        private readonly firebaseService: FirebaseService
+    ){}
     @Get(':id')
-    async getOne(@Param('id') id: number){
+    @UseGuards(FirebaseAuthGuard)
+    async getOne(@Param('id',ParseIntPipe) id: number, @Req() request:{user:UsuarioEntity}){
+        if(request.user.id !== id){
+            throw new ForbiddenException('No podés acceder a otro usuario')
+        }
         const usuario = await this.usuarioService.findById(new GetUsuarioQuery(id));
         return UsuarioDto.fromEntity(usuario);
     }
@@ -39,12 +43,19 @@ export class UsuariosController {
     }
 
     @Put(':id')
-    update(@Param('id') id:number, @Body() command: PutUsuarioCommand){
+    @UseGuards(FirebaseAuthGuard)
+    update(@Param('id', ParseIntPipe) id: number,@Body() command: PutUsuarioCommand,@Req() request: { user: UsuarioEntity }){
+        if(request.user.id !== id){
+            throw new ForbiddenException ('No podés modificar otro usuario');
+        }
         return this.usuarioService.update({ id } as GetUsuarioQuery,command);
     }
 
-    @Delete('id')
-    delete(@Param('id')id:number){
+    @Delete(':id')
+    delete(@Param('id', ParseIntPipe) id: number,@Req() request: { user: UsuarioEntity }){
+        if(request.user.id !== id){
+            throw new ForbiddenException('No podés eliminar otro usuario');
+        }
      return this.usuarioService.delete({id} as DeleteUsuarioCommand);
     }
 }

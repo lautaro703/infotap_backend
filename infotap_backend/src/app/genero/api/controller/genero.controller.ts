@@ -1,12 +1,12 @@
-import { Body, Controller, Get, Param,Delete, Post, Put } from '@nestjs/common';
+import { Body, Controller, Get, Param,Delete, Post, Put, UseGuards } from '@nestjs/common';
 import { GeneroService } from '../../service/genero.service';
-import { get } from 'http';
 import { DeleteGeneroCommand } from '../../service/dtos/delete.genero.command';
-import { CannotGetEntityManagerNotConnectedError } from 'typeorm';
 import { PutGeneroCommand } from '../../service/dtos/put.genero.command';
 import { GetGeneroQuery } from '../../service/dtos/get.genero.query';
+import { FirebaseAuthGuard } from '../../../usuarios/firebase-auth.guard';
 
 @Controller('genero')
+@UseGuards(FirebaseAuthGuard)
 export class GeneroController {
     constructor(private readonly generoService:GeneroService){}
 

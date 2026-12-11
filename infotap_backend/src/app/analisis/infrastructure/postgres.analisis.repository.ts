@@ -11,16 +11,61 @@ export class PostgresAnalisisRepository implements analisisRepository{
     ){}
 
     async findAll(): Promise<AnalisisEntity[]> {
-        return await this.repository.find({relations: ['archivo']});
+        return this.repository.find({relations: ['archivo']});
+    }
+    async findAllByUsuarioId(usuarioId: number): Promise<AnalisisEntity[]> {
+        return this.repository
+            .createQueryBuilder("analisis")
+            .innerJoinAndSelect("analisis.archivo", "archivo")
+            .innerJoin("archivo.usuario", "usuario")
+            .where("usuario.id = :usuarioId", { usuarioId })
+            .getMany();
+    } 
+    async archivoPerteneceUsuario(
+        archivoId: number,
+        usuarioId: number,
+        ): Promise<boolean> {
+        const resultado = await this.repository.manager
+            .createQueryBuilder()
+            .select('archivo.id')
+            .from('archivo', 'archivo')
+            .innerJoin('archivo.usuario', 'usuario')
+            .where('archivo.id = :archivoId', { archivoId })
+            .andWhere('usuario.id = :usuarioId', { usuarioId })
+            .getRawOne();
+
+        return !!resultado;
+    }
+
+    async findByIdAndUsuarioId(id: number,usuarioId: number): Promise<AnalisisEntity | null> {
+        return this.repository
+            .createQueryBuilder("analisis")
+            .innerJoinAndSelect("analisis.archivo", "archivo")
+            .innerJoin("archivo.usuario", "usuario")
+            .where("analisis.id = :id", { id })
+            .andWhere("usuario.id = :usuarioId", { usuarioId })
+            .getOne();
+    }
+
+    async findByArchivoId(archivoId: number): Promise<AnalisisEntity | null> {
+        return this.repository.findOne({
+            where: {
+            archivo: { id: archivoId },
+            },
+            relations: ['archivo'],
+        });
     }
 
     async findById(id: number): Promise<AnalisisEntity | null> {
-        return await this.repository.findOne({where: {id}});
+        return this.repository.findOne({
+            where: { id },
+            relations: ["archivo"],
+        });
     }
 
     async create(analisis: AnalisisEntity): Promise<AnalisisEntity> {
         const entity= this.repository.create(analisis)
-        return await this.repository.save(entity)
+        return this.repository.save(entity)
     }
     
     async delete(id: number): Promise<void>{
@@ -28,7 +73,7 @@ export class PostgresAnalisisRepository implements analisisRepository{
     }
 
     async update(id:number, analisis:Partial<AnalisisEntity>): Promise<AnalisisEntity>{
-        return await this.repository.save({...analisis, id})
+        return this.repository.save({...analisis, id})
     }
 
 }

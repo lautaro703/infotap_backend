@@ -36,7 +36,7 @@ export class PostgresCiudadRepository implements CiudadRepository{
 
     let ciudad = await this.repository.findOne({
       where: {
-        nombre: Raw((alias) => `LOWER(${alias}) = LOWER(:nombre)`, { nombre: nombreLimpio }),
+        nombre: Raw((alias) => `unaccent(LOWER(${alias})) = unaccent(LOWER(:nombre))`,{ nombre: nombreLimpio }),
         provincia: provincia_ID ? { id: provincia_ID } : IsNull(),
       },
     });

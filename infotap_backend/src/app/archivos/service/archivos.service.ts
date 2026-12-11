@@ -5,7 +5,6 @@ import { GetArchivoQuery } from './dtos/get.archivos.query';
 import { DeleteArchivoCommand } from './dtos/delete.archivos.command';
 import { PostArchivoCommand } from './dtos/post.archivos.command';
 import { archivoPropi } from '../domain/entity/archivos';
-import * as Workbook from 'exceljs';
 import * as XLSX from 'xlsx';
 import { GeneroService } from '../../genero/service/genero.service';
 import { BarriosService } from '../../barrios/service/barrios.service';
@@ -17,7 +16,6 @@ import { GetAnalisisQuery } from '../../analisis/service/dtos/get.analisis.query
 import { PutAnalisisCommand } from '../../analisis/service/dtos/put.analisis.command';
 import { DataSource } from 'typeorm';
 import { GoogleGenAI } from '@google/genai';
-import { TenantAwareAuth } from 'firebase-admin/auth';
 
 @Injectable()
 export class ArchivoService {
@@ -34,27 +32,26 @@ export class ArchivoService {
         private readonly dataSource: DataSource,
     ){}
 
-    findAll():Promise<ArchivoEntity[]>{
-        return this.archivoRepository.findAll();
+    findAll(usuarioId:number):Promise<ArchivoEntity[]>{
+        return this.archivoRepository.findAllByUsuarioId(usuarioId);
     }
 
-    async findById(query: GetArchivoQuery){
-        const archivo= await this.archivoRepository.findById(query.id)
+    async findById(query: GetArchivoQuery,usuarioId:number){
+        const archivo= await this.archivoRepository.findByIdAndUsuarioId(query.id,usuarioId)
         if (!archivo) throw new NotFoundException('archivo no disponible');
         return archivo;
     }
 
-    async create(command: PostArchivoCommand){
+    async create(command: PostArchivoCommand,usuarioId:number){
         const archivo = new ArchivoEntity();
         Object.assign(archivo, command);
+        archivo.usuario = {id:usuarioId} as any;
         return this.archivoRepository.create(archivo);
     }
 
-    async delete(command: DeleteArchivoCommand):Promise<void>{
+    async delete(command: DeleteArchivoCommand,usuarioId:number):Promise<void>{
         await this.dataSource.transaction(async (manager)=> {
-          const archivo = await manager.findOne(ArchivoEntity,{
-            where:{id:command.id},
-          });
+          const archivo = await manager.findOne(ArchivoEntity,{where:{id:command.id,usuario: {id:usuarioId}},});
 
           if(!archivo){
             throw new NotFoundException('Archivo no disponible');
@@ -73,6 +70,94 @@ export class ArchivoService {
           if(idsParticipantes.length>0){await manager.query(`DELETE FROM participante p WHERE p.id = ANY($1::int[]) AND NOT EXISTS ( SELECT 1 FROM participante_analisis pa WHERE pa."participante_ID" = p.id )`,[idsParticipantes],)}
         })
     } 
+
+    private normalizarTexto(valor: unknown): string {
+      if (valor === undefined || valor === null) return 'SIN ESPECIFICAR';
+      const limpio = String(valor).trim();
+      return limpio ? limpio.toUpperCase() : 'SIN ESPECIFICAR';
+    }
+
+    private normalizarCorreo(valor: unknown): string {
+      if (valor === undefined || valor === null) return 'SIN CORREO';
+      const limpio = String(valor).trim();
+      if (!limpio || !limpio.includes('@')) return 'SIN CORREO';
+      return limpio; 
+    }
+
+    private parsearDni(valor: unknown): number | null {
+      if (valor === null || valor === undefined) {
+        return null;
+      }
+
+      let texto = String(valor).trim();
+
+      if (!texto) {
+        return null;
+      }
+
+      texto = texto.replace(/[.\s-]/g, '');
+
+      if (!/^\d{6,10}$/.test(texto)) {
+        return null;
+      }
+
+      const dni = Number(texto);
+
+      return Number.isSafeInteger(dni) ? dni : null;
+    }
+
+    private parsearEdad(valor: unknown): number | null {
+      if (valor === null || valor === undefined) {
+        return null;
+      }
+
+      const texto = String(valor).trim();
+
+      if (!/^\d{1,3}$/.test(texto)) {
+        return null;
+      }
+
+      const edad = Number(texto);
+
+      if (edad < 1 || edad > 120) {
+        return null;
+      }
+
+      return edad;
+    }
+
+    private normalizarTelefono(valor: unknown): string {
+      if (valor === null || valor === undefined) {
+        return 'SIN ESPECIFICAR';
+      }
+
+      const original = String(valor).trim();
+
+      if (!original) {
+        return 'SIN ESPECIFICAR';
+      }
+
+      const prefijo = original.startsWith('+') ? '+' : '';
+
+      const numeros = original.replace(/\D/g, '');
+
+      if (!numeros) {
+        return 'SIN ESPECIFICAR';
+      }
+
+      return `${prefijo}${numeros}`.slice(0, 20);
+    }
+
+    private calcularMediana(numeros: number[]): number {
+      if (numeros.length === 0) return 0;
+      const ordenados = [...numeros].sort((a, b) => a - b);
+      const mitad = Math.floor(ordenados.length / 2);
+
+      if (ordenados.length % 2 !== 0) {
+        return ordenados[mitad];
+      }
+      return Math.round((ordenados[mitad - 1] + ordenados[mitad]) / 2);
+    }
 
     async guardarMetaDatos(data: {
        nombre: string;
@@ -102,142 +187,248 @@ export class ArchivoService {
    }
    
    async leerYParsearExcel(
-    fileBuffer:Buffer,
-    columnasMapeadas: Array<{ id: number; nombre: string; valor: string; icono?: string }>,
-   ) {
-    if (!fileBuffer) {
-      throw new BadRequestException('El archivo no existe en el servidor.');
-    }
-
-    console.log('--- MAPEO RECIBIDO DESDE VUE ---', columnasMapeadas);
-
-    const workbook = new Workbook.Workbook();
-    await workbook.xlsx.load(fileBuffer as any);
-
-    const worksheet = workbook.worksheets[0];
-    if (!worksheet) {
-      throw new BadRequestException('El archivo Excel no contiene ninguna hoja.');
-    }
- 
-    const mapaIndicesColumnas: { [indice: number]: string } = {};
-    const primeraFila = worksheet.getRow(1);
-
-    const letraAIndice = (letra: string): number => {
-      let sum = 0;
-      for (let i = 0; i < letra.length; i++) {
-        sum = sum * 26 + (letra.toUpperCase().charCodeAt(i) - 64);
+      fileBuffer: Buffer,
+      columnasMapeadas: Array<{
+        id: number;
+        nombre: string;
+        valor: string;
+        icono?: string;
+      }>,
+    ) {
+      if (!fileBuffer) {
+        throw new BadRequestException(
+          'El archivo no existe en el servidor.',
+        );
       }
-      return sum;
-    };
 
-    primeraFila.eachCell((cell, colNumber) => {
-      const valorCelda = cell.value;
-      const nombreColumnaExcel = (
-        typeof valorCelda === 'object' && valorCelda !== null && 'result' in valorCelda
-          ? valorCelda.result
-          : cell.text
-      )?.toString().trim() || '';
+      if (!Array.isArray(columnasMapeadas) || columnasMapeadas.length === 0) {
+        throw new BadRequestException(
+          'No se recibieron columnas para procesar.',
+        );
+      }
 
-      console.log(`Columna ${colNumber} en Excel: "${nombreColumnaExcel}"`);
-
-      const mapeo = columnasMapeadas?.find((c) => {
-        if (!c) return false;
-        
-        const indiceLetra = c.valor ? letraAIndice(c.valor.trim()) : -1;
-        const coincidePorIndice = indiceLetra === colNumber;
-        
-        const coincidePorNombre =
-          c.nombre?.trim().toLowerCase() === nombreColumnaExcel.toLowerCase();
-
-        return coincidePorIndice || coincidePorNombre;
+      const workbook = XLSX.read(fileBuffer, {
+        type: 'buffer',
+        cellDates: true,
       });
 
-      if (mapeo) {
-        const claveNormalizada = mapeo.nombre
-          .normalize('NFD')
-          .replace(/[\u0300-\u036f]/g, '') 
-          .toLowerCase()
-          .replace(/\s+/g, '_');
+      const primeraHoja = workbook.SheetNames[0];
 
-        mapaIndicesColumnas[colNumber] = claveNormalizada;
-      }
-    });
-
-    console.log('--- MAPA DE ÍNDICES CONFIGURADO ---', mapaIndicesColumnas);
-
-    const registrosProcesados: Record<string, any>[] = [];
-
-    worksheet.eachRow((row, rowNumber) => {
-  if (rowNumber === 1) return; 
-
-  const filaObjeto: Record<string, any> = {};
-  let tieneDatos = false;
-
-  columnasMapeadas.forEach((col) => {
-    if (!col.valor) return;
-
-    const claveNormalizada = col.nombre
-      .normalize('NFD')
-      .replace(/[\u0300-\u036f]/g, '')
-      .toLowerCase()
-      .replace(/\s+/g, '_');
-
-    const colIndex = letraAIndice(col.valor.trim());
-    const cell = row.getCell(colIndex);
-
-    if (cell && cell.value !== undefined && cell.value !== null) {
-      const valorRaw = cell.value;
-      const valorLimpio =
-        typeof valorRaw === 'object' && 'result' in valorRaw
-          ? valorRaw.result
-          : cell.text || valorRaw;
-
-      filaObjeto[claveNormalizada] = valorLimpio;
-      tieneDatos = true;
-    } else {
-      filaObjeto[claveNormalizada] = null;
-    }
-  });
-
-  if (tieneDatos) {
-    registrosProcesados.push(filaObjeto);
-  }});
-
-    console.log('--- REGISTROS PROCESADOS Y MAPEADOS ---', registrosProcesados);
-    return registrosProcesados;
-    }
-
-    async previaCabecera(file:Express.Multer.File){
-      if(!file|| !file.buffer){
-        throw new BadRequestException('No se ha podido procesar el archivo')
+      if (!primeraHoja) {
+        throw new BadRequestException(
+          'El archivo no contiene hojas.',
+        );
       }
 
-      try{
-          const workbook = XLSX.read(file.buffer, { type: 'buffer' });
-          const firstSheetName = workbook.SheetNames[0];
-          const worksheet = workbook.Sheets[firstSheetName];
+      const worksheet = workbook.Sheets[primeraHoja];
 
-          const data = XLSX.utils.sheet_to_json<string[]>(worksheet, { header: 1 });
+      const matriz = XLSX.utils.sheet_to_json<any[]>(worksheet, {
+        header: 1,
+        defval: null,
+        raw: false,
+      });
 
-          if (!data || data.length === 0) {
-            throw new BadRequestException('El archivo está vacío.');
+      if (!matriz.length) {
+        throw new BadRequestException(
+          'El archivo no contiene datos.',
+        );
+      }
+
+      const filas = matriz.map((valores, index) => ({
+        numero: index + 1,
+        valores,
+      }));
+
+      const filaEncabezado = this.detectarFilaEncabezado(filas);
+
+      const mapeos = columnasMapeadas
+        .filter((columna) => columna?.valor && columna?.nombre)
+        .map((columna) => {
+          let indiceColumna: number;
+
+          try {
+            indiceColumna = XLSX.utils.decode_col(
+              columna.valor.trim().toUpperCase(),
+            );
+          } catch {
+            throw new BadRequestException(
+              `La columna ${columna.valor} no es válida.`,
+            );
           }
 
-          const primeraFila = data[0]; 
-          const cabeceras: Record<string, string> = {};
+          return {
+            campo: this.normalizarCampoMapeo(columna.nombre),
+            indice: indiceColumna,
+          };
+        });
 
-          primeraFila.forEach((celda, index) => {
-            if (celda) {
-              const letraColumna = XLSX.utils.encode_col(index);
-              cabeceras[letraColumna] = celda.toString().trim();
-            }
-          });
+      if (!mapeos.length) {
+        throw new BadRequestException(
+          'No se pudieron identificar las columnas mapeadas.',
+        );
+      }
 
-          return { cabeceras };
+      const camposPermitidos = [
+        'nombre',
+        'apellido',
+        'dni',
+        'correo',
+        'telefono',
+        'barrio',
+        'ciudad',
+        'provincia',
+        'edad',
+        'sexo',
+      ];
+
+      for (const mapeo of mapeos) {
+        if (!camposPermitidos.includes(mapeo.campo)) {
+          throw new BadRequestException(
+            `El campo ${mapeo.campo} no está permitido.`,
+          );
+        }
+      }
+
+      const registros: Record<string, any>[] = [];
+
+      for (let indice = filaEncabezado; indice < matriz.length; indice++) {
+        const fila = matriz[indice];
+
+        if (!fila) continue;
+
+        const registro: Record<string, any> = {};
+
+        let tieneDatos = false;
+
+        for (const mapeo of mapeos) {
+          const valor = fila[mapeo.indice];
+
+          const limpio =
+            valor === null ||
+            valor === undefined ||
+            String(valor).trim() === ''
+              ? null
+              : valor;
+
+          registro[mapeo.campo] = limpio;
+
+          if (limpio !== null) {
+            tieneDatos = true;
+          }
+        }
+
+        if (!tieneDatos) {
+          continue;
+        }
+
+        registros.push(registro);
+      }
+
+      if (!registros.length) {
+        throw new BadRequestException(
+          'No se encontraron participantes con datos.',
+        );
+      }
+
+      return registros;
+    }
+    private normalizarCampoMapeo(nombre: string): string {
+      const clave = this.normalizarEncabezadoParaDeteccion(nombre);
+
+      const equivalencias: Record<string, string> = {
+        nombre: 'nombre',
+        nombres: 'nombre',
+
+        apellido: 'apellido',
+        apellidos: 'apellido',
+
+        dni: 'dni',
+        documento: 'dni',
+        numerodedocumento: 'dni',
+        nrodocumento: 'dni',
+
+        correo: 'correo',
+        email: 'correo',
+        mail: 'correo',
+        correoelectronico: 'correo',
+
+        telefono: 'telefono',
+        celular: 'telefono',
+        movil: 'telefono',
+        tel: 'telefono',
+
+        barrio: 'barrio',
+        vecindario: 'barrio',
+
+        ciudad: 'ciudad',
+        localidad: 'ciudad',
+        municipio: 'ciudad',
+
+        provincia: 'provincia',
+        estado: 'provincia',
+        region: 'provincia',
+
+        edad: 'edad',
+        sexo: 'sexo',
+        genero: 'sexo',
+      };
+
+      return equivalencias[clave] ?? clave;
+    }
+    
+    async previaCabecera(file: Express.Multer.File) {
+      if (!file || !file.buffer) {
+        throw new BadRequestException('No se ha podido procesar el archivo');
+      }
+
+      try {
+        const workbook = XLSX.read(file.buffer, { type: 'buffer' });
+        const firstSheetName = workbook.SheetNames[0];
+        const worksheet = workbook.Sheets[firstSheetName];
+
+        if (!worksheet) {
+          throw new BadRequestException('El archivo está vacío.');
+        }
+
+        const data = XLSX.utils.sheet_to_json<unknown[]>(worksheet, {
+          header: 1,
+          defval: ''
+        });
+
+        const filas = data.map((valores, index) => ({
+          numero: index + 1,
+          valores
+        }));
+
+        const filaEncabezado = this.detectarFilaEncabezado(filas);
+
+        const encabezados = data[filaEncabezado - 1];
+
+        const cabeceras: Record<string, string> = {};
+
+        encabezados.forEach((celda, index) => {
+          if (celda !== null && celda !== undefined && String(celda).trim()) {
+            const letraColumna = XLSX.utils.encode_col(index);
+            cabeceras[letraColumna] = String(celda).trim();
+          }
+        });
+
+        return {
+          cabeceras,
+          filaEncabezado
+        };
+
       } catch (error) {
-          const mensaje = error instanceof Error ? error.message : String(error);
-          throw new BadRequestException('Error al procesar el archivo excel: ' + mensaje);   
-        } 
+        if (error instanceof BadRequestException) {
+          throw error;
+        }
+
+        const mensaje = error instanceof Error ? error.message : String(error);
+
+        throw new BadRequestException(
+          'Error al procesar el archivo Excel: ' + mensaje
+        );
+      }
     }
 
     async reconocerCabeceras(
@@ -287,6 +478,74 @@ export class ArchivoService {
       }
 
       return [];
+    }
+
+    private normalizarEncabezadoParaDeteccion(valor: unknown): string {
+      return String(valor ?? '')
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .toLowerCase()
+        .trim()
+        .replace(/[^a-z0-9]/g, '');
+    }
+
+    private obtenerCamposReconocidos(): Record<string, string[]> {
+      return {
+        nombre: ['nombre', 'nombres', 'firstname', 'fname'],
+        apellido: ['apellido', 'apellidos', 'lastname', 'lname'],
+        dni: ['dni', 'documento', 'numerodedocumento', 'nrodocumento'],
+        correo: ['correo', 'correoelectronico', 'email', 'mail', 'e-mail'],
+        telefono: ['telefono', 'celular', 'phone', 'movil', 'tel'],
+        barrio: ['barrio', 'barrios', 'vecindario'],
+        ciudad: ['ciudad', 'localidad', 'municipio'],
+        provincia: ['provincia', 'estado', 'region'],
+        edad: ['edad', 'anios', 'anos'],
+        sexo: ['sexo', 'genero', 'gender']
+      };
+    }
+
+    private detectarFilaEncabezado(
+      filas: Array<{ numero: number; valores: unknown[] }>
+    ): number {
+      const campos = this.obtenerCamposReconocidos();
+
+      let mejorFila = 0;
+      let mejorPuntaje = 0;
+
+      for (const fila of filas) {
+        const camposEncontrados = new Set<string>();
+
+        for (const valor of fila.valores) {
+          const encabezado = this.normalizarEncabezadoParaDeteccion(valor);
+
+          if (!encabezado) continue;
+
+          for (const [campo, alias] of Object.entries(campos)) {
+            if (alias.includes(encabezado)) {
+              camposEncontrados.add(campo);
+              break;
+            }
+          }
+        }
+
+        const puntaje = camposEncontrados.size;
+
+        if (puntaje > mejorPuntaje) {
+          mejorPuntaje = puntaje;
+          mejorFila = fila.numero;
+        }
+      }
+
+      if (mejorPuntaje < 2) {
+        throw new BadRequestException(
+          'No se pudo identificar automáticamente la fila de encabezados. Verificá que el archivo tenga nombres de columnas reconocibles.'
+        );
+      }
+
+      console.log('FILA DE ENCABEZADOS DETECTADA:', mejorFila);
+      console.log('CANTIDAD DE CAMPOS RECONOCIDOS:', mejorPuntaje);
+
+      return mejorFila;
     }
 
     async consultaActividad(
@@ -380,159 +639,231 @@ export class ArchivoService {
       }
     }
 
-    async procesarEInsertaAnalisis(
-      usuario_ID: number,
-      fileBuffer: Buffer,
-      id: number,
-      columnasMapeadas: Array<{ id: number; nombre: string; valor: string }>,
-    ) {
-      
-      const registroAnalizado = await this.leerYParsearExcel(fileBuffer, columnasMapeadas);
+    async actualizarEstado(archivoId: number,estado: string,progreso: number,error?: string) {
+      return this.archivoRepository.update(archivoId, {
+        estado,
+        progreso,
+        error: error ?? null,
+      });
+    }
 
-      console.log('--- REGISTROS PARSEADOS DEL EXCEL ---', registroAnalizado);
+    async procesarEInsertaAnalisis(usuario_ID: number,fileBuffer: Buffer,id: number,columnasMapeadas: Array<{ id: number; nombre: string; valor: string }>,onProgress?: (progreso: number) => Promise<void>,
+    ) {
+      const registroAnalizado = await this.leerYParsearExcel(fileBuffer, columnasMapeadas);
 
       if (!registroAnalizado || registroAnalizado.length === 0) {
         throw new BadRequestException('El archivo excel no contiene datos válidos para procesar');
       }
+      console.log('--- REGISTROS PARSEADOS DEL EXCEL ---', registroAnalizado.length);
+      let nuevoAnalisis = await this.analisisService.findByArchivoId(id);
 
-      const nuevoAnalisis = await this.analisisService.create({
-        archivo: {id} as any,
-        usuario_ID: usuario_ID,
-        fecha_analisis: new Date(),
-        cantidad_participante: registroAnalizado.length,
-      } as any);
-
-      console.log('--- NUEVO ANÁLISIS CREADO CON ID ---', nuevoAnalisis.id);
-
-      const mapaGeneros: Record<string, string> = {
-        F: 'Femenino',
-        M: 'Masculino',
-        X: 'X',
-      };
-
-      const todosLosGeneros = await this.generoService.findAll();
-      const generoMap = new Map<string, any>();
-      for (const g of todosLosGeneros) {
-        if (g.tipo) generoMap.set(g.tipo.toUpperCase(), g);
+      if (!nuevoAnalisis) {
+        nuevoAnalisis = await this.analisisService.create(
+          {
+            archivo: { id } as any,
+            archivo_ID: id,
+            fecha_analisis: new Date(),
+            cantidad_participante: registroAnalizado.length,
+          } as any,
+          usuario_ID,
+        );
       }
 
-      const barrioCache = new Map<string, any>();
+      console.log('--- ANÁLISIS REUTILIZADO/CREADO ---', nuevoAnalisis.id);
 
-      const parsearNumero = (val: any): number | null => {
-        if (val === undefined || val === null || val === '') return null;
-        const limpio = String(val).replace(/\D/g, '');
-        const num = Number(limpio);
-        return isNaN(num) || limpio === '' ? null : num;
-      };
+      try {
+        const mapaGeneros: Record<string, string> = {
+          F: 'Femenino',
+          M: 'Masculino',
+          X: 'X',
+        };
 
-      const participantesParaGuardar: any[] = [];
+        const todosLosGeneros = await this.generoService.findAll();
+        const generoMap = new Map<string, any>();
 
-      console.log('PASO 2: COMIENZO A PROCESAR PARTICIPANTES');
-      for (const reg of registroAnalizado) {
-        try {
-          const valorSexo = reg.sexo || reg.genero || reg.sexo_genero || 'X';
-          const tipoSexo = String(valorSexo).toUpperCase().trim();
-          const generoNormalizado = mapaGeneros[tipoSexo] || mapaGeneros['X'] || tipoSexo;
-          const genero = generoMap.get(generoNormalizado.toUpperCase()) || null;
+        for (const g of todosLosGeneros) {
+          if (g.tipo) generoMap.set(g.tipo.toUpperCase(), g);
+        }
 
-          let barrioFinal = null;
-          const nombreBarrio = (reg.barrio || reg.barrio_nombre || '').toString().trim();
-          const nombreCiudad = (reg.ciudad || reg.localidad || 'Sin especificar').toString().trim();
-          const nombreProvincia = (reg.provincia || 'Sin Especificar').toString().trim();
+        const barrioCache = new Map<string, any>();
+        const participantesParaGuardar: any[] = [];
 
-          if (nombreBarrio) {
-            const cacheKey = `${nombreProvincia.toLowerCase()}-${nombreCiudad.toLowerCase()}-${nombreBarrio.toLowerCase()}`;
+        const edadesValidas = registroAnalizado
+          .map((reg) => this.parsearEdad(reg.edad))
+          .filter((edad): edad is number => edad !== null && edad > 0 && edad <= 120);
 
-            if (barrioCache.has(cacheKey)) {
-              barrioFinal = barrioCache.get(cacheKey);
-            } else {
-              console.log('BUSCANDO PROVINCIA:', nombreProvincia);
+        const medianaEdad = this.calcularMediana(edadesValidas);
 
-              const provincia =
-                await this.provinciaService.obtenerPorNombre(nombreProvincia);
+        let filasProcesadas = 0;
+        const totalFilas = registroAnalizado.length;
 
-              console.log('PROVINCIA ENCONTRADA:', provincia);
+        console.log('PASO 2: COMIENZO A PROCESAR PARTICIPANTES');
 
-              const ciudad = await this.ciudadService.obtenerOCrear(
-                nombreCiudad,
-                provincia ? provincia.id : null,
-              );
+        for (const reg of registroAnalizado) {
+          try {
+            const valorSexo = reg.sexo || reg.genero || reg.sexo_genero || 'X';
+            const tipoSexo = String(valorSexo).toUpperCase().trim();
+            const generoNormalizado = mapaGeneros[tipoSexo] || mapaGeneros['X'] || tipoSexo;
+            const genero = generoMap.get(generoNormalizado.toUpperCase()) || null;
 
-              console.log('CIUDAD OBTENIDA:', ciudad);
+            const nombre = this.normalizarTexto(reg.nombre || reg.nombres);
+            const apellido = this.normalizarTexto(reg.apellido || reg.apellidos);
+            const correo = this.normalizarCorreo(reg.correo || reg.email || reg.mail);
 
-              barrioFinal = await this.barrioService.obtenerOCrear(
-                nombreBarrio,
-                ciudad ? ciudad.id : null,
-              );
+            const edadLeida = this.parsearEdad(reg.edad);
+            const edadFinal = edadLeida !== null && edadLeida > 0 && edadLeida <= 120? edadLeida: medianaEdad;
+            const dniFinal = this.parsearDni(reg.dni ?? reg.documento ?? reg.nro_documento);
+            let barrioFinal = null;
+            let ciudadFinal = null;
+            let provinciaFinal = null;
+            const nombreBarrio = this.normalizarTexto(reg.barrio || reg.barrio_nombre);
+            const nombreCiudad = this.normalizarTexto(reg.ciudad || reg.localidad);
+            const nombreProvincia = this.normalizarTexto(reg.provincia);
+            if (nombreProvincia !== 'SIN ESPECIFICAR') {
+              provinciaFinal = await this.provinciaService.obtenerPorNombre(nombreProvincia);
+            }
 
-              console.log('BARRIO OBTENIDO:', barrioFinal);
+            if (nombreCiudad !== 'SIN ESPECIFICAR') {
+              ciudadFinal = await this.ciudadService.obtenerOCrear(nombreCiudad,provinciaFinal?.id ?? null);
+            }
+
+            if (nombreBarrio !== 'SIN ESPECIFICAR') {
+              const cacheKey = [provinciaFinal?.id ?? 'SIN_PROVINCIA',ciudadFinal?.id ?? 'SIN_CIUDAD',nombreBarrio].join('-');
+              if (barrioCache.has(cacheKey)) {
+                barrioFinal = barrioCache.get(cacheKey);
+              } else {
+                barrioFinal = await this.barrioService.obtenerOCrear(nombreBarrio,ciudadFinal?.id ?? null);
+                barrioCache.set(cacheKey, barrioFinal);
+              }
+            }
+
+            participantesParaGuardar.push({
+              analisis: { id: nuevoAnalisis.id } as any,
+              genero: genero ? ({ id: genero.id } as any) : null,
+              barrio: barrioFinal ? ({ id: barrioFinal.id } as any) : null,
+              ciudad: ciudadFinal ? ({ id: ciudadFinal.id } as any) : null,
+              provincia: provinciaFinal ? ({ id: provinciaFinal.id } as any) : null,
+              nombre,
+              apellido,
+              dni: dniFinal,
+              correo,
+              edad: edadFinal,
+              telefono: this.normalizarTelefono(reg.telefono ?? reg.celular ?? reg.movil),
+              fecha_creacion: new Date(),
+            });
+
+            filasProcesadas++;
+
+            if (onProgress) {
+              const progreso = 15 + Math.floor((filasProcesadas / totalFilas) * 35);
+
+              if (filasProcesadas % Math.max(1, Math.floor(totalFilas / 20)) === 0 ||
+                  filasProcesadas === totalFilas) {
+                await onProgress(Math.min(progreso, 50));
+              }
+            }
+          } catch (error) {
+            console.error('Error procesando análisis:', nuevoAnalisis.id, error);
+            throw error;
+          }
+        }
+
+        if (onProgress) await onProgress(50);
+
+        const participantesCreados = [];
+
+        let participantesProcesados = 0;
+        const totalParticipantes = participantesParaGuardar.length;
+
+        for (const participanteData of participantesParaGuardar) {
+          const dni = participanteData.dni;
+
+          if (!dni) {
+            throw new BadRequestException('Se encontró un participante sin DNI valido');
+          }
+
+          const existente = await this.partcipanteService.findByDniAndUsuarioId(dni,usuario_ID);
+
+          if (existente) {
+            const analisisActuales = existente.analisis ?? [];
+            const yaAsociado = analisisActuales.some((analisis) => analisis.id === nuevoAnalisis.id);
+
+            const analisisActualizados = yaAsociado? analisisActuales: [...analisisActuales, nuevoAnalisis];
+            const actualizado = await this.partcipanteService.updateForUsuario(
+              {
+                id: existente.id,
+                analisis: analisisActualizados,
+                nombre: participanteData.nombre,
+                apellido: participanteData.apellido,
+                correo: participanteData.correo,
+                telefono: participanteData.telefono,
+                dni: participanteData.dni,
+                edad: participanteData.edad,
+                barrio: participanteData.barrio,
+                ciudad: participanteData.ciudad,
+                provincia: participanteData.provincia,
+                genero: participanteData.genero,
+              },
+              usuario_ID,
+            );
+
+            participantesCreados.push(actualizado);
+          } else {
+            const participanteNuevo = await this.partcipanteService.createForUsuario(
+              { ...participanteData, analisis: [nuevoAnalisis] },
+              usuario_ID,
+            );
+
+            participantesCreados.push(participanteNuevo);
+          }
+
+          participantesProcesados++;
+
+          if (onProgress) {
+            const progreso =
+              50 + Math.floor((participantesProcesados / totalParticipantes) * 45);
+
+            if (
+              participantesProcesados % Math.max(1, Math.floor(totalParticipantes / 20)) === 0 ||
+              participantesProcesados === totalParticipantes
+            ) {
+              await onProgress(Math.min(progreso, 95));
             }
           }
-
-          participantesParaGuardar.push({
-            analisis: {id:nuevoAnalisis.id} as any,
-            genero: genero ? {id: genero.id} as any: null,
-            barrio: barrioFinal ? { id: barrioFinal.id }as any: null,
-
-            nombre: reg.nombre || reg.nombres || null,
-            apellido: reg.apellido || reg.apellidos || null,
-            dni: parsearNumero(reg.dni || reg.documento),
-            correo: reg.correo || reg.email || reg.mail || null,
-            edad: parsearNumero(reg.edad),
-            telefono: parsearNumero(reg.telefono || reg.celular),
-            fecha_creacion: new Date(),
-          });
-        } catch (err) {
-          console.error('ERROR AL PROCESAR ESTA FILA:', reg);
-          console.error(err);
-          throw err;
         }
+
+        await this.analisisService.update(
+          { id: nuevoAnalisis.id } as GetAnalisisQuery,
+          { cantidad_participante: participantesCreados.length } as PutAnalisisCommand,
+        );
+
+        return {
+          mensaje: 'Análisis y participantes guardados exitosamente',
+          analisisId: nuevoAnalisis.id,
+          totalProcesados: participantesCreados.length,
+        };
+      }catch (error) {
+        console.error('Error procesando análisis:', nuevoAnalisis.id, error);
+
+        try {
+          await this.dataSource.query(
+            `DELETE FROM participante_analisis WHERE "analisis_ID" = $1`,
+            [nuevoAnalisis.id],
+          );
+
+          await this.dataSource.query(
+            `DELETE FROM analisis WHERE id = $1`,
+            [nuevoAnalisis.id],
+          );
+        } catch (errorLimpieza) {
+          console.error(
+            'Error eliminando análisis fallido:',
+            nuevoAnalisis.id,
+            errorLimpieza,
+          );
+        }
+
+        throw error;
       }
-
-      console.log('TOTAL LEÍDOS:', registroAnalizado.length);
-      console.log('DATOS DEL PRIMER PARTICIPANTE:', participantesParaGuardar[0]);
-      console.log(`--- GUARDANDO ${participantesParaGuardar.length} PARTICIPANTES EN BASE DE DATOS ---`);
-      console.log('PASO 3: PARTICIPANTES PREPARADOS:',participantesParaGuardar.length,);
-
-      const participantesCreados = [];
-      for (const participanteData of participantesParaGuardar) {
-        const dni=participanteData.dni;
-        console.log('PASO 5: INTENTANDO GUARDAR:', participanteData);
-
-        if(!dni){
-          throw new BadRequestException('Se encontró un participante sin DNI valido');
-        }
-        console.log('BUSCANDO DNI:', dni);
-        const existente = await this.partcipanteService.findByDni(dni);
-        console.log('PARTICIPANTE EXISTENTE:', existente);
-
-        if(existente){
-          const analisisActuales = existente.analisis??[];
-          const yaAsociado =analisisActuales.some((analisis)=>analisis.id===nuevoAnalisis.id);
-          if(!yaAsociado){
-            existente.analisis = [...analisisActuales,nuevoAnalisis];
-            
-          const actualizado = await this.partcipanteService.update({id: existente.id,analisis:existente.analisis});
-          participantesCreados.push(actualizado);
-          }else{
-            participantesCreados.push(existente);
-          }
-        }else{
-          const participanteNuevo=await this.partcipanteService.create({...participanteData,analisis:[nuevoAnalisis]});
-          participantesCreados.push(participanteNuevo);
-        }
-        
-      }
-
-      await this.analisisService.update(
-        { id: nuevoAnalisis.id } as GetAnalisisQuery,
-        { cantidad_participante: participantesCreados.length } as PutAnalisisCommand,
-      );
-      return {
-        mensaje: 'Análisis y participantes guardados exitosamente',
-        analisisId: nuevoAnalisis.id,
-        totalProcesados: participantesCreados.length,
-        participantes: participantesCreados,
-      };
     }
 }

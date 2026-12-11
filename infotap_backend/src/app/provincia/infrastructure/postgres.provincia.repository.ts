@@ -24,19 +24,22 @@ export class PostgresProvinciaRepository implements provinciaRepository{
         const entity = this.repository.create(provincia)
         return await this.repository.save(entity)
     }
+    private normalizarNombre(valor: string): string {
+        return String(valor ?? '')
+            .normalize('NFD')
+            .replace(/[\u0300-\u036f]/g, '')
+            .toLowerCase()
+            .replace(/[.,;:]/g, '')
+            .replace(/\s+/g, ' ')
+            .trim();
+    }
 
     async obtenerPorNombre(nombre: string): Promise<ProvinciaEntity | null> {
-        const nombreLimpio = nombre.trim().toLowerCase();
-
+        const nombreNormalizado = this.normalizarNombre(nombre);
+        if (!nombreNormalizado) {
+            return null;
+        }
         const provincias = await this.repository.find();
-
-        const provincia = provincias.find(
-            (p) => p.nombre.trim().toLowerCase()
-                .normalize('NFD')
-                .replace(/[\u0300-\u036f]/g, '') ===
-            nombreLimpio.normalize('NFD').replace(/[\u0300-\u036f]/g, '')
-        );
-
-        return provincia ?? null;
+        return (provincias.find((provincia) =>this.normalizarNombre(provincia.nombre) === nombreNormalizado) ?? null);
     }
 }

@@ -5,10 +5,11 @@ import { PostgresUsuarioRepository } from './infrastructure/postgres.usuarios.re
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { UsuarioEntity } from './infrastructure/usuarios.entity';
 import { FirebaseModule } from '../firebase/firebase.module';
+import { FirebaseAuthGuard } from './firebase-auth.guard';
 @Module({
   controllers: [UsuariosController],
-  providers: [UsuariosService,PostgresUsuarioRepository],
-  imports:[TypeOrmModule.forFeature([UsuarioEntity]),FirebaseModule],
-  exports:[],
+  providers: [UsuariosService,PostgresUsuarioRepository,FirebaseAuthGuard],
+  imports: [TypeOrmModule.forFeature([UsuarioEntity]),FirebaseModule],
+  exports: [FirebaseAuthGuard,PostgresUsuarioRepository,],
 })
 export class UsuariosModule {}

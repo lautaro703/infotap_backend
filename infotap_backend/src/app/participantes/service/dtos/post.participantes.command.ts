@@ -1,17 +1,20 @@
 import { AnalisisEntity } from "../../../analisis/infrastructure/analisis.entity";
 import { BarrioEntity } from "../../../barrios/infrastructure/barrios.entity";
+import { CiudadEntity } from "../../../ciudad/infrastructure/ciudad.entity";
 import { GeneroEntity } from "../../../genero/infrastructure/genero.entity";
+import { ProvinciaEntity } from "../../../provincia/infrastructure/provincia.entity";
 
 export class PostParticipanteCommand{
     nombre:string;
     apellido:string;
-    dni:number;
+    dni:number| null;
     correo:string;
-    edad:number;
+    edad:number | null;
     telefono:string;
     fecha_creacion:Date;
-
-    analisis:AnalisisEntity;
-    barrio:BarrioEntity;
-    genero:GeneroEntity;
+    ciudad: CiudadEntity | null;
+    provincia: ProvinciaEntity | null;
+    analisis:AnalisisEntity[];
+    barrio:BarrioEntity | null;
+    genero:GeneroEntity | null;
 }

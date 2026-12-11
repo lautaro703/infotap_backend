@@ -2,7 +2,8 @@ import { Column, Entity, JoinColumn, JoinTable, ManyToMany, ManyToOne, PrimaryGe
 import { BarrioEntity } from "../../barrios/infrastructure/barrios.entity";
 import { AnalisisEntity } from "../../analisis/infrastructure/analisis.entity";
 import { GeneroEntity } from "../../genero/infrastructure/genero.entity";
-import { join } from "path";
+import { CiudadEntity } from "../../ciudad/infrastructure/ciudad.entity";
+import { ProvinciaEntity } from "../../provincia/infrastructure/provincia.entity";
 
 @Entity('participante')
 export class ParticipanteEntity{
@@ -15,14 +16,14 @@ export class ParticipanteEntity{
     @Column()
     apellido:string;
 
-    @Column({unique:true})
-    dni:number;
+    @Column({ type: 'integer', nullable:true})
+    dni:number| null;
 
     @Column()
     correo:string;
 
-    @Column()
-    edad:number;
+    @Column({ type: 'integer', nullable:true})
+    edad:number | null;
 
     @Column({ type: 'varchar', length: 20 })
     telefono:string;
@@ -32,24 +33,23 @@ export class ParticipanteEntity{
 
     @ManyToMany(() => AnalisisEntity,(analisis) => analisis.participante)
     @JoinTable({name: 'participante_analisis',
-    joinColumn: {
-        name: 'participante_ID',
-        referencedColumnName: 'id',
-    },
-    inverseJoinColumn: {
-        name: 'analisis_ID',
-        referencedColumnName: 'id',
-       
-    },
-    })
+    joinColumn: {name: 'participante_ID',referencedColumnName: 'id'},inverseJoinColumn: {name: 'analisis_ID',referencedColumnName: 'id'}})
     analisis: AnalisisEntity[];
 
-    @ManyToOne(()=> BarrioEntity,(barrio)=>barrio.participante)
-    @JoinColumn({name: 'barrio_ID'})
-    barrio:BarrioEntity;
+    @ManyToOne(() => BarrioEntity,(barrio) => barrio.participante,{ nullable: true },)
+    @JoinColumn({ name: 'barrio_ID' })
+    barrio: BarrioEntity | null;
 
-    @ManyToOne(()=> GeneroEntity, (genero)=> genero.participante)
-    @JoinColumn({name: 'genero_ID'})
-    genero:GeneroEntity;
+    @ManyToOne(() => GeneroEntity,(genero) => genero.participante,{ nullable: true })
+    @JoinColumn({ name: 'genero_ID' })
+    genero: GeneroEntity | null;
+
+    @ManyToOne(() => CiudadEntity, {nullable: true})
+    @JoinColumn({ name: 'ciudad_ID' })
+    ciudad: CiudadEntity | null;
+
+    @ManyToOne(() => ProvinciaEntity, {nullable: true})
+    @JoinColumn({ name: 'provincia_ID' })
+    provincia: ProvinciaEntity | null;
 
 }

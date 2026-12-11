@@ -65,7 +65,8 @@
       ],
       "options": {
         "buildTarget": "infotap_backend:build",
-        "runBuildTargetDependencies": false
+        "runBuildTargetDependencies": false,
+        "watch": false
       },
       "configurations": {
         "development": {

@@ -1,4 +1,4 @@
-import { Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
 import { PostgresParticiopanteRepository } from '../infrastructure/postgres.participantes.repository';
 import { DeleteParticipanteCommand } from './dtos/delete.participantes.command';
 import { PostParticipanteCommand } from './dtos/post.participantes.command';
@@ -12,43 +12,91 @@ export class ParticipantesService {
         private readonly participanteRepository: PostgresParticiopanteRepository
     ){}
 
-    findAll():Promise<ParticipanteEntity[]>{
-        return this.participanteRepository.findAll();
+    async findAllByUsuarioId(usuarioId: number) {
+        return this.participanteRepository.findAllByUsuarioId(usuarioId);
     }
 
-    async findById(query: GetParticipanteQuery){
-        const participante= await this.participanteRepository.findById(query.id)
-        if (!participante) throw new NotFoundException('participante no disponible');
+    async findByIdAndUsuarioId(id: number, usuarioId: number) {
+        const participante = await this.participanteRepository.findByIdAndUsuarioId(id,usuarioId);
+        if (!participante) {
+            throw new NotFoundException('Participante no disponible');
+        }
         return participante;
     }
 
-    async create(command: PostParticipanteCommand){
+    async findByDniAndUsuarioId(dni: number, usuarioId: number) {
+        return this.participanteRepository.findByDniAndUsuarioId(dni,usuarioId);
+    }
+
+    async createForUsuario(command: PostParticipanteCommand,usuarioId: number) {
+        if (!command.analisis?.length) {
+            throw new BadRequestException(
+                'El participante debe estar asociado a un análisis'
+            );
+        }
+        
         const participante = new ParticipanteEntity();
-        Object.assign(participante, command);
+        participante.nombre = command.nombre;
+        participante.apellido = command.apellido;
+        participante.dni = command.dni;
+        participante.correo = command.correo;
+        participante.edad = command.edad;
+        participante.telefono = command.telefono;
+        participante.fecha_creacion = command.fecha_creacion;
+        participante.barrio = command.barrio;
+        participante.genero = command.genero;
+        participante.analisis = command.analisis;
+        participante.ciudad = command.ciudad;
+        participante.provincia = command.provincia;
+
         return this.participanteRepository.create(participante);
     }
 
-    async findByDni(dni:number){
-        return await this.participanteRepository.findByDni(dni)
-    }
-
-    async update(command: PutParticipanteCommand) {
-        const participante = await this.participanteRepository.findById(
-            command.id
-        );
-
+    async updateForUsuario(command: PutParticipanteCommand,usuarioId: number) {
+        const participante = await this.participanteRepository.findByIdAndUsuarioId(command.id,usuarioId);
         if (!participante) {
             throw new NotFoundException('Participante no disponible');
         }
 
         participante.analisis = command.analisis;
 
-        return await this.participanteRepository.update(participante);
+        if (command.nombre?.trim()) {
+            participante.nombre = command.nombre.trim();
+        }
+        if (command.apellido?.trim()) {
+            participante.apellido = command.apellido.trim();
+        }
+        if (command.correo?.trim() && command.correo.trim().toUpperCase() !== 'SIN CORREO') {
+            participante.correo = command.correo.trim();
+        }
+        if (command.telefono?.trim() && command.telefono.trim().toUpperCase() !== 'SIN ESPECIFICAR') {
+            participante.telefono = command.telefono.trim();
+        }
+        if (command.dni !== undefined && command.dni !== null) {
+            participante.dni = command.dni;
+        }
+        if (command.edad !== undefined && command.edad !== null) {
+            participante.edad = command.edad;
+        }
+        if (command.barrio) {
+            participante.barrio = command.barrio;
+        }
+        if (command.ciudad) {
+            participante.ciudad = command.ciudad;
+        }
+        if (command.provincia) {
+            participante.provincia = command.provincia;
+        }
+        if (command.genero) {
+            participante.genero = command.genero;
+        }
+        return this.participanteRepository.update(participante);
     }
 
-    async delete(command: DeleteParticipanteCommand):Promise<void>{
-        const participante= await this.participanteRepository.findById(command.id);
-        if(!participante) throw new NotFoundException('participante no disponible');
-        await this.participanteRepository.delete(participante.id);
-    } 
+    async deleteByIdAndUsuarioId(id: number,usuarioId: number): Promise<void> {
+        const eliminado = await this.participanteRepository.deleteByIdAndUsuarioId(id,usuarioId);
+        if (!eliminado) {
+            throw new NotFoundException('Participante no disponible');
+        }
+    }
 }

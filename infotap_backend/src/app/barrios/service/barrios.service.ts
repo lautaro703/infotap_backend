@@ -6,7 +6,6 @@ import { BarrioEntity } from '../infrastructure/barrios.entity';
 import { PutBarrioCommand } from './dtos/put.barrio.command';
 import { PostgreBarrioRepository } from '../infrastructure/postgres.barrios.repository';
 import { GeolocalizacionService } from '../../geolocalizacion/service/geolocalizacion.service';
-import { CiudadEntity } from '../../ciudad/infrastructure/ciudad.entity';
 @Injectable()
 export class BarriosService {
 

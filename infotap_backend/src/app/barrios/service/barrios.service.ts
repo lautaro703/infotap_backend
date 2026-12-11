@@ -44,31 +44,26 @@ export class BarriosService {
     } 
 
     async obtenerOCrear(nombre: string, ciudadId: number | null): Promise<BarrioEntity> {
-        console.log('🟢 ENTRÓ A BARRIOS SERVICE');
         const barrio = await this.barrioRepository.obtenerOCrear(nombre,ciudadId);
-        console.log('🟢 BARRIO OBTENIDO:', barrio);
 
         if(barrio.latitud != null && barrio.longitud != null){
             return barrio;
         }
 
-        if(!barrio.ciudad?.nombre || !barrio.ciudad?.provincia?.nombre){
+        // Sin ciudad el nombre del barrio es demasiado ambiguo para geolocalizarlo.
+        // La provincia es opcional: si no se encontró, se busca con barrio + ciudad.
+        if(!barrio.ciudad?.nombre){
             return barrio;
         }
-
-        console.log('Barrio:', barrio.nombre);
-        console.log('Ciudad:', barrio.ciudad?.nombre);
-        console.log('Provincia:', barrio.ciudad?.provincia?.nombre);
 
         const coordenadas = await this.geolocalizacion.obtenerCoordenadas(
             barrio.nombre,
             barrio.ciudad.nombre,
-            barrio.ciudad.provincia.nombre,
+            barrio.ciudad.provincia?.nombre ?? '',
         );
 
-        console.log('Coordenadas encontradas:', coordenadas);
-
         if(!coordenadas){
+            console.warn(`No se encontraron coordenadas para el barrio ${barrio.nombre} (${barrio.ciudad.nombre})`);
             return barrio;
         }
 

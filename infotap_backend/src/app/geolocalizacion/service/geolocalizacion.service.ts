@@ -14,6 +14,16 @@ export class GeolocalizacionService {
   private readonly logger = new Logger(GeolocalizacionService.name);
   private readonly gemini = new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY });
   private readonly cache = new Map<string, ResultadoGeolocalizacion | null>();
+  private ultimaConsultaNominatim = 0;
+
+  /** Nominatim permite como máximo 1 consulta por segundo; si se supera responde 429 o bloquea. */
+  private async esperarTurnoNominatim() {
+    const espera = this.ultimaConsultaNominatim + 1100 - Date.now();
+    if (espera > 0) {
+      await new Promise((resolve) => setTimeout(resolve, espera));
+    }
+    this.ultimaConsultaNominatim = Date.now();
+  }
 
   async obtenerCoordenadas(
     barrio: string,
@@ -44,7 +54,11 @@ export class GeolocalizacionService {
       this.logger.warn(`Gemini no pudo geolocalizar ${barrio}: ${error}`);
     }
 
-    this.cache.set(clave, desdeGemini);
+    // Solo se cachean los aciertos: un fallo (timeout, límite de Nominatim, error de Gemini)
+    // no debe impedir que se vuelva a intentar en la próxima carga.
+    if (desdeGemini) {
+      this.cache.set(clave, desdeGemini);
+    }
     return desdeGemini;
   }
 
@@ -58,6 +72,7 @@ export class GeolocalizacionService {
         .filter((parte) => parte && parte.trim().toUpperCase() !== 'SIN ESPECIFICAR')
         .join(', ');
 
+      await this.esperarTurnoNominatim();
       const respuesta = await axios.get(
         'https://nominatim.openstreetmap.org/search',
         {

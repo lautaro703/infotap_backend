@@ -44,7 +44,13 @@ export class PostgreBarrioRepository implements BarrioRepository{
             const nuevoBarrio = this.repository.create({
                 nombre: nombreLimpio,ciudad:ciudad_ID ? ({id:ciudad_ID} as any):null,latitud: null,longitud: null,
             });
-            barrio =await this.repository.save(nuevoBarrio);
+            const guardado = await this.repository.save(nuevoBarrio);
+            // save() devuelve la ciudad solo con { id }: se recarga con ciudad y provincia
+            // para que el servicio tenga los nombres y pueda geolocalizar el barrio.
+            barrio = await this.repository.findOne({
+                where: { id: guardado.id },
+                relations: { ciudad: { provincia: true } },
+            }) ?? guardado;
         }
 
         return barrio;

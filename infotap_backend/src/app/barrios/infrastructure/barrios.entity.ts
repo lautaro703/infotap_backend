@@ -1,7 +1,12 @@
 import { Collection, Column, Entity, ManyToOne, OneToMany, PrimaryGeneratedColumn } from "typeorm";
 import { CiudadEntity } from "../../ciudad/infrastructure/ciudad.entity";
-import { participantePropi } from "../../participantes/domain/entity/participantes";
 import { ParticipanteEntity } from "../../participantes/infrastructure/participantes.entity";
+
+// Postgres devuelve las columnas DECIMAL como string ("-31.4000000"); se convierten a number.
+const decimalANumero = {
+    to: (valor: number | null) => valor,
+    from: (valor: string | null) => (valor === null || valor === undefined ? null : Number(valor)),
+};
 
 @Entity('barrio')
 
@@ -12,10 +17,10 @@ export class BarrioEntity{
     @Column()
     nombre:string;
 
-    @Column({type: 'decimal', precision:10,scale:7,nullable:true})
+    @Column({type: 'decimal', precision:10,scale:7,nullable:true, transformer: decimalANumero})
     latitud:number | null;
 
-    @Column({type: 'decimal', precision:10,scale:7,nullable:true})
+    @Column({type: 'decimal', precision:10,scale:7,nullable:true, transformer: decimalANumero})
     longitud:number | null;
 
     @ManyToOne(()=>CiudadEntity, (ciudad)=>ciudad.barrio)
